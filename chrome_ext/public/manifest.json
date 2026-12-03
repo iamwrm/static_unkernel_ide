@@ -1,0 +1,41 @@
+{
+  "manifest_version": 3,
+  "name": "Unkernel Terminal for vscode.dev",
+  "version": "0.1.0",
+  "description": "Adds a real offline aarch64 Linux terminal (powered by unkernel WebAssembly) directly inside https://vscode.dev and github.dev.",
+  "permissions": ["sidePanel", "storage"],
+  "action": {
+    "default_title": "Toggle Unkernel Linux Terminal"
+  },
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "side_panel": {
+    "default_path": "terminal.html"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://vscode.dev/*",
+        "https://insiders.vscode.dev/*",
+        "https://github.dev/*"
+      ],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": ["terminal.html", "assets/*"],
+      "matches": [
+        "https://vscode.dev/*",
+        "https://insiders.vscode.dev/*",
+        "https://github.dev/*"
+      ]
+    }
+  ],
+  "content_security_policy": {
+    "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'"
+  }
+}
