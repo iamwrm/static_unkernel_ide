@@ -28,9 +28,7 @@ RUN mkdir -p \
 
 # Ensure module paths are automatically loaded in interactive shells
 RUN cat <<'EOF' > /etc/profile.d/unkernel-modules.sh
-if [ -d /opt/lean4/bin ]; then
-  export PATH="/opt/lean4/bin:$PATH"
-fi
+export PATH="/opt/lean4/bin:$PATH"
 EOF
 RUN chmod 0644 /etc/profile.d/unkernel-modules.sh
 

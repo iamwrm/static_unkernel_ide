@@ -316,7 +316,7 @@ export async function mountVSCodeWorkbench(
     } else if (full.endsWith(".cpp") || full.endsWith(".cc")) {
       terminalBackend.sendCommand(`g++ "${full}" -o /tmp/a.out && /tmp/a.out`);
     } else if (full.endsWith(".lean")) {
-      terminalBackend.sendCommand(`lean "${full}"`);
+      terminalBackend.sendCommand(`PATH="/opt/lean4/bin:$PATH" lean "${full}"`);
     } else if (full.endsWith(".sh")) {
       terminalBackend.sendCommand(`sh "${full}"`);
     } else {

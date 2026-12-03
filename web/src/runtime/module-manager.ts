@@ -604,13 +604,14 @@ export class ModuleManager {
       if (entry.mountType === "opt") {
         mountScript = [
           `set -e`,
-          `mkdir -p "${entry.mountPoint}"`,
+          `mkdir -p "${entry.mountPoint}" /usr/local/bin`,
           `if ! mountpoint -q "${entry.mountPoint}" 2>/dev/null; then`,
           `  mount -o ro,loop "${imgPath}" "${entry.mountPoint}"`,
           `fi`,
           `mkdir -p /etc/profile.d`,
           `if [ -d "${entry.mountPoint}/bin" ]; then`,
           `  grep -q "${entry.mountPoint}/bin" /etc/profile.d/unkernel-modules.sh 2>/dev/null || echo 'export PATH="${entry.mountPoint}/bin:$PATH"' >> /etc/profile.d/unkernel-modules.sh`,
+          `  for b in "${entry.mountPoint}"/bin/*; do [ -e "$b" ] && ln -sf "$b" "/usr/local/bin/$(basename "$b")"; done`,
           `fi`,
         ].join("\n");
       } else {
@@ -681,7 +682,7 @@ export class ModuleManager {
     const { entry } = state;
     const script =
       entry.mountType === "opt"
-        ? `umount "${entry.mountPoint}" 2>/dev/null || true`
+        ? `for b in "${entry.mountPoint}"/bin/*; do [ -e "$b" ] && rm -f "/usr/local/bin/$(basename "$b")"; done 2>/dev/null || true; umount "${entry.mountPoint}" 2>/dev/null || true`
         : `umount "${entry.mountPoint}" 2>/dev/null || true; umount "/mnt/modules/${entry.id}" 2>/dev/null || true`;
 
     await vm.exec("/bin/sh", ["-c", script], { user: "root" });
