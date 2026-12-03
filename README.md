@@ -16,7 +16,7 @@ A **100% static, zero-backend** browser IDE powered by [`unkernel`](https://gith
 | **GCC Module** | `images/modules/gcc/build.sh` — incremental `/usr` delta packed into read-only `gcc.img`, hot-mounted via `overlayfs` |
 | **Lean 4 Module** | `images/modules/lean4/build.sh` — official `linux_aarch64` release packed into `lean4.img`, hot-mounted at `/opt/lean4` |
 | **Workspace (`/work`)** | OPFS-persisted host filesystem mounted into the Linux guest over 9p (`workspace-fs.ts`) |
-| **IDE UI** | Local-bundled Monaco Editor + xterm.js PTY + FileTree + Module Drawer |
+| **IDE UI** | Full **VS Code Web Workbench** (`@codingame/monaco-vscode-api`) — Explorer, Editor, Command Palette, Search, Status Bar, and Integrated Terminal bridged to `unkernel` PTY |
 | **GitHub Sync** | Zero-backend browser `fetch` using GitHub Git Data API (`blobs` → `trees` → `commits` → `refs`) with conflict protection & IndexedDB PAT storage |
 | **CORS/CORP Proxy** | Optional Cloudflare Worker (`proxy/worker.js`) for GitHub Pages users downloading `.img` assets from GitHub Releases under COEP (`require-corp`) |
 

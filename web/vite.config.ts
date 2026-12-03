@@ -4,6 +4,7 @@ import react from "@vitejs/plugin-react";
 const coiHeaders = {
   "Cross-Origin-Opener-Policy": "same-origin",
   "Cross-Origin-Embedder-Policy": "require-corp",
+  "Cross-Origin-Resource-Policy": "cross-origin",
 };
 
 export default defineConfig({
@@ -11,6 +12,14 @@ export default defineConfig({
   plugins: [react()],
   optimizeDeps: {
     exclude: ["unkernel"],
+    include: [
+      "@codingame/monaco-vscode-api",
+      "@codingame/monaco-vscode-api/extensions",
+      "vscode/localExtensionHost",
+    ],
+  },
+  resolve: {
+    dedupe: ["vscode"],
   },
   worker: {
     format: "es",
@@ -22,7 +31,7 @@ export default defineConfig({
     headers: coiHeaders,
   },
   build: {
-    target: "es2022",
+    target: "esnext",
     sourcemap: false,
   },
 });
