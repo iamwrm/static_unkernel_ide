@@ -41,6 +41,8 @@ import "@codingame/monaco-vscode-markdown-basics-default-extension";
 import "@codingame/monaco-vscode-shellscript-default-extension";
 import "@codingame/monaco-vscode-json-default-extension";
 
+import extensionHostWorkerUrl from "@codingame/monaco-vscode-api/workers/extensionHost.worker?worker&url";
+
 import type { WorkspaceFS } from "../runtime/workspace-fs";
 import type { ModuleManager } from "../runtime/module-manager";
 import type { UnkernelRuntime } from "../runtime/vm";
@@ -94,6 +96,18 @@ function setupMonacoWorkers(): void {
     getWorker(_moduleId: string, label: string) {
       const loader = workerLoaders[label] ?? workerLoaders.editorWorkerService;
       return loader();
+    },
+    getWorkerUrl(_moduleId: string, label: string) {
+      if (label === "extensionHostWorkerMain") {
+        return extensionHostWorkerUrl;
+      }
+      return undefined;
+    },
+    getWorkerOptions(_moduleId: string, label: string) {
+      if (label === "extensionHostWorkerMain") {
+        return { type: "module" };
+      }
+      return undefined;
     },
   };
 }
