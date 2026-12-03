@@ -1,6 +1,10 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { WorkspaceFS } from "./runtime/workspace-fs";
-import { ModuleManager, type ModuleState } from "./runtime/module-manager";
+import {
+  ModuleManager,
+  type BaseImageState,
+  type ModuleState,
+} from "./runtime/module-manager";
 import { UnkernelRuntime, defaultVmConfig, type VmStatus } from "./runtime/vm";
 import {
   GitHubSyncEngine,
@@ -31,6 +35,7 @@ export const App: React.FC = () => {
 
   const [vmStatus, setVmStatus] = useState<VmStatus>(runtime.getStatus());
   const [memoryMiB, setMemoryMiB] = useState<number>(defaultVmConfig().memoryMiB);
+  const [baseState, setBaseState] = useState<BaseImageState | null>(null);
   const [modules, setModules] = useState<ModuleState[]>([]);
   const [syncStatus, setSyncStatus] = useState<SyncStatus>(syncEngine.getStatus());
   const [syncConfig, setSyncConfig] = useState<GitHubSyncConfig>(syncEngine.getConfig());
@@ -58,6 +63,7 @@ export const App: React.FC = () => {
         memoryMiB: memMiB,
         distroUrl: cachedBaseUrl || undefined,
       });
+      moduleMgr.setBaseBooted(Boolean(cachedBaseUrl));
     },
     [moduleMgr, runtime, workspace]
   );
@@ -95,7 +101,10 @@ export const App: React.FC = () => {
       if (mounted) setVmStatus(runtime.getStatus());
     });
     const unsubMod = moduleMgr.subscribe(() => {
-      if (mounted) setModules(moduleMgr.getStates());
+      if (mounted) {
+        setBaseState(moduleMgr.getBaseState());
+        setModules(moduleMgr.getStates());
+      }
     });
     const unsubSync = syncEngine.subscribe(() => {
       if (mounted) {
@@ -161,6 +170,46 @@ export const App: React.FC = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  const handleDownloadBase = useCallback(async () => {
+    try {
+      await moduleMgr.downloadBase();
+      notify("Downloaded base.img. Rebooting into Debian 13 arm64...");
+      await bootVm(memoryMiB);
+      notify("Debian 13 Unified Base is now running!");
+    } catch (err) {
+      notify(err instanceof Error ? err.message : String(err), "error");
+    }
+  }, [bootVm, memoryMiB, moduleMgr, notify]);
+
+  const handleImportLocalBase = useCallback(
+    async (file: File) => {
+      try {
+        await moduleMgr.importLocalBase(file);
+        notify(`Cached ${file.name} in OPFS. Rebooting into Debian 13 arm64...`);
+        await bootVm(memoryMiB);
+        notify("Debian 13 Unified Base is now running!");
+      } catch (err) {
+        notify(err instanceof Error ? err.message : String(err), "error");
+      }
+    },
+    [bootVm, memoryMiB, moduleMgr, notify]
+  );
+
+  const handleBootBase = useCallback(async () => {
+    try {
+      notify("Rebooting VM with Debian 13 base.img...");
+      await bootVm(memoryMiB);
+      notify("Debian 13 Unified Base is now running!");
+    } catch (err) {
+      notify(err instanceof Error ? err.message : String(err), "error");
+    }
+  }, [bootVm, memoryMiB, notify]);
+
+  const handleClearBase = useCallback(async () => {
+    await moduleMgr.clearBaseCache();
+    notify("Removed base.img from OPFS cache.");
+  }, [moduleMgr, notify]);
+
   const handleLoadModule = useCallback(
     async (id: string) => {
       const k = runtime.getKernel();
@@ -221,10 +270,15 @@ export const App: React.FC = () => {
 
       <ModuleDrawer
         open={drawerOpen}
+        baseState={baseState}
         modules={modules}
         vmReady={vmStatus.state === "ready"}
         proxyUrl={syncConfig.imageProxyUrl}
         onClose={() => setDrawerOpen(false)}
+        onDownloadBase={() => void handleDownloadBase()}
+        onImportLocalBase={(file) => void handleImportLocalBase(file)}
+        onBootBase={() => void handleBootBase()}
+        onClearBase={() => void handleClearBase()}
         onLoadModule={(id) => void handleLoadModule(id)}
         onUnloadModule={(id) => void handleUnloadModule(id)}
         onImportLocal={(id, file) => void handleImportLocal(id, file)}

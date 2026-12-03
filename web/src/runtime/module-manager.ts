@@ -40,6 +40,21 @@ export type ModuleStatus =
   | "mounted"
   | "error";
 
+export type BaseImageStatus =
+  | "not-cached"
+  | "downloading"
+  | "cached"
+  | "booted"
+  | "error";
+
+export interface BaseImageState {
+  entry: BaseImageEntry;
+  status: BaseImageStatus;
+  cachedBytes: number;
+  downloadProgress: number;
+  error?: string;
+}
+
 export interface ModuleState {
   entry: ModuleManifestEntry;
   status: ModuleStatus;
@@ -71,9 +86,6 @@ async function getOpfsModulesDir(): Promise<FileSystemDirectoryHandle | null> {
 
 /**
  * Rewrites a GitHub Releases or external URL through a user-configured CORS proxy.
- * Supports:
- * - Prefix proxy: `https://my-proxy.workers.dev/?url=` or `https://my-proxy.workers.dev/proxy/`
- * - Template proxy: `https://my-proxy.workers.dev/?target={url}`
  */
 export function resolveProxiedUrl(targetUrl: string, proxyBase: string): string {
   const trimmedProxy = proxyBase.trim();
@@ -161,6 +173,7 @@ async function computeSha256Hex(blob: Blob): Promise<string> {
 export class ModuleManager {
   readonly imagesFs = new ModuleImagesFs();
   private manifest: ToolchainManifest | null = null;
+  private baseState: BaseImageState | null = null;
   private states = new Map<string, ModuleState>();
   private listeners = new Set<() => void>();
   private proxyUrl = "";
@@ -186,8 +199,25 @@ export class ModuleManager {
     return this.manifest;
   }
 
+  getBaseState(): BaseImageState | null {
+    return this.baseState;
+  }
+
   getStates(): ModuleState[] {
     return Array.from(this.states.values());
+  }
+
+  setBaseBooted(booted: boolean): void {
+    if (!this.baseState) return;
+    if (booted) {
+      this.baseState = { ...this.baseState, status: "booted", error: undefined };
+    } else if (this.baseState.status === "booted") {
+      this.baseState = {
+        ...this.baseState,
+        status: this.baseState.cachedBytes > 0 ? "cached" : "not-cached",
+      };
+    }
+    this.emit();
   }
 
   async loadManifest(manifestUrl = "./manifest.json"): Promise<ToolchainManifest> {
@@ -204,6 +234,30 @@ export class ModuleManager {
     this.manifest = manifest;
 
     const opfsDir = await getOpfsModulesDir();
+
+    // Check base.img OPFS cache
+    let baseCachedSize = 0;
+    if (opfsDir) {
+      try {
+        const fh = await opfsDir.getFileHandle("base.img");
+        const file = await fh.getFile();
+        baseCachedSize = file.size;
+      } catch {
+        // Not cached yet
+      }
+    }
+    this.baseState = {
+      entry: manifest.base,
+      status:
+        this.baseState?.status === "booted"
+          ? "booted"
+          : baseCachedSize > 0
+          ? "cached"
+          : "not-cached",
+      cachedBytes: baseCachedSize,
+      downloadProgress: baseCachedSize > 0 ? 1 : 0,
+    };
+
     for (const entry of manifest.modules) {
       const existing = this.states.get(entry.id);
       let cachedBlob: Blob | null = null;
@@ -236,19 +290,134 @@ export class ModuleManager {
     return manifest;
   }
 
+  /**
+   * Returns a same-origin Service Worker Range-capable URL for base.img when cached in OPFS.
+   * Requires coi-serviceworker.js to be active so HTTP 206 Partial Content Range requests work.
+   */
   async getCachedBaseImageUrl(): Promise<string | null> {
     const opfsDir = await getOpfsModulesDir();
     if (!opfsDir) return null;
     try {
       const fh = await opfsDir.getFileHandle("base.img");
       const file = await fh.getFile();
-      if (file.size > 0) {
-        return URL.createObjectURL(file);
+      if (file.size > 0 && typeof window !== "undefined") {
+        return new URL("./__opfs_images__/base.img", window.location.href).href;
       }
     } catch {
       // Not cached
     }
     return null;
+  }
+
+  async importLocalBase(file: File): Promise<void> {
+    if (!this.baseState) return;
+    const opfsDir = await getOpfsModulesDir();
+    if (!opfsDir) {
+      throw new Error("OPFS is required to cache base.img for booting.");
+    }
+    const fh = await opfsDir.getFileHandle("base.img", { create: true });
+    const writable = await fh.createWritable();
+    await file.stream().pipeTo(writable);
+    const stored = await fh.getFile();
+
+    this.baseState = {
+      ...this.baseState,
+      status: "cached",
+      cachedBytes: stored.size,
+      downloadProgress: 1,
+      error: undefined,
+    };
+    this.emit();
+  }
+
+  async downloadBase(): Promise<void> {
+    if (!this.baseState) return;
+    const entry = this.baseState.entry;
+    const url = resolveProxiedUrl(entry.url, this.proxyUrl);
+
+    this.baseState = {
+      ...this.baseState,
+      status: "downloading",
+      downloadProgress: 0,
+      error: undefined,
+    };
+    this.emit();
+
+    try {
+      const resp = await fetch(url, { mode: "cors" });
+      if (!resp.ok) {
+        throw new Error(
+          `HTTP ${resp.status} downloading base.img. Configure a CORS Proxy URL in Settings or import local base.img.`
+        );
+      }
+      const contentLength = Number(resp.headers.get("content-length")) || entry.size || 0;
+      const opfsDir = await getOpfsModulesDir();
+      if (!opfsDir || !resp.body) {
+        throw new Error("OPFS streaming is required to cache base.img.");
+      }
+
+      const fh = await opfsDir.getFileHandle("base.img", { create: true });
+      const writable = await fh.createWritable();
+      const reader = resp.body.getReader();
+      let received = 0;
+
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (value) {
+            await writable.write(value);
+            received += value.byteLength;
+            this.baseState = {
+              ...this.baseState,
+              cachedBytes: received,
+              downloadProgress:
+                contentLength > 0 ? Math.min(received / contentLength, 0.99) : 0.5,
+            };
+            this.emit();
+          }
+        }
+        await writable.close();
+      } catch (err) {
+        await writable.abort().catch(() => {});
+        throw err;
+      }
+
+      const stored = await fh.getFile();
+      this.baseState = {
+        ...this.baseState,
+        status: "cached",
+        cachedBytes: stored.size,
+        downloadProgress: 1,
+        error: undefined,
+      };
+      this.emit();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.baseState = {
+        ...this.baseState,
+        status: "error",
+        error: msg,
+      };
+      this.emit();
+      throw err;
+    }
+  }
+
+  async clearBaseCache(): Promise<void> {
+    if (!this.baseState) return;
+    const opfsDir = await getOpfsModulesDir();
+    if (opfsDir) {
+      await opfsDir.removeEntry("base.img").catch(() => {});
+    }
+    this.baseState = {
+      ...this.baseState,
+      status: "not-cached",
+      cachedBytes: 0,
+      downloadProgress: 0,
+      error: undefined,
+    };
+    this.emit();
   }
 
   async importLocalImage(moduleId: string, file: File): Promise<void> {
@@ -386,6 +555,18 @@ export class ModuleManager {
     const imgPath = `/mnt/images/${entry.id}.img`;
 
     try {
+      // Verify Debian 13 glibc dynamic linker is present before mounting glibc toolchains
+      const glibcCheck = await vm.exec(
+        "/bin/sh",
+        ["-c", "test -e /lib/ld-linux-aarch64.so.1 -o -e /usr/lib/aarch64-linux-gnu/ld-linux-aarch64.so.1"],
+        { user: "root" }
+      );
+      if (glibcCheck.exitCode !== 0) {
+        throw new Error(
+          `Debian 13 Unified Base (base.img) is not booted yet (glibc /lib/ld-linux-aarch64.so.1 missing). Import or download base.img above and click "Boot Debian Base" first.`
+        );
+      }
+
       let mountScript = "";
       if (entry.mountType === "opt") {
         mountScript = [
@@ -400,7 +581,6 @@ export class ModuleManager {
           `fi`,
         ].join("\n");
       } else {
-        // OverlayFS mount over entry.mountPoint (e.g. /usr)
         const lowerMount = `/mnt/modules/${entry.id}`;
         const upperDir = `/tmp/overlay/${entry.id}-upper`;
         const workDir = `/tmp/overlay/${entry.id}-work`;
@@ -426,17 +606,19 @@ export class ModuleManager {
       let versionOutput = "Mounted";
       if (entry.verifyCmd) {
         const verifyScript = [
+          `export PATH="/opt/lean4/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"`,
           `[ -f /etc/profile.d/unkernel-modules.sh ] && . /etc/profile.d/unkernel-modules.sh`,
           entry.verifyCmd,
         ].join("\n");
         const verRes = await vm.exec("/bin/sh", ["-c", verifyScript], {
           user: "root",
         });
-        if (verRes.exitCode === 0 && verRes.stdout.trim()) {
-          versionOutput = verRes.stdout.trim();
-        } else {
-          versionOutput = `Mounted (verify: ${verRes.stderr.trim() || "ok"})`;
+        if (verRes.exitCode !== 0) {
+          throw new Error(
+            `Mounted ${entry.id}.img, but verification failed (exit ${verRes.exitCode}): ${(verRes.stderr || verRes.stdout).trim()}`
+          );
         }
+        versionOutput = verRes.stdout.trim() || "Verified";
       }
 
       this.states.set(moduleId, {

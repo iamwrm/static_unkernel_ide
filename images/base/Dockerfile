@@ -40,7 +40,31 @@ fi
 cd /work 2>/dev/null || true
 EOF
 
-# Default hostname and shell environment
+# Minimal PID 1 /sbin/init compatible with unkernel's kwroot initramfs overlay
+# (On Debian 13 merged-usr, /sbin is a symlink to /usr/sbin)
+RUN cat <<'EOF' > /usr/sbin/init
+#!/bin/bash
+export PATH=/opt/lean4/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+export HOME=/root
+
+[ -x /usr/lib/kw/rc ] && /usr/lib/kw/rc
+[ -x /usr/lib/kw/welcome ] && /usr/lib/kw/welcome
+
+cd /work 2>/dev/null || cd /root
+
+# Start unkernel's vsock tty/9p daemon so SDK exec(), spawn(), and /work 9p mount work
+if [ -x /usr/bin/kwbox ]; then
+  /usr/bin/kwbox tty serve </dev/null &
+fi
+
+# Keep PID 1 alive with an interactive shell on hvc0
+while true; do
+  setsid -c /bin/bash -l <>/dev/hvc0 >&0 2>&0 || sleep 1
+done
+EOF
+RUN chmod 0755 /usr/sbin/init
+
+# Default hostname
 RUN echo "unkernel-ide" > /etc/hostname
 
 WORKDIR /work

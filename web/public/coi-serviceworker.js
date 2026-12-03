@@ -1,7 +1,79 @@
-/*! coi-serviceworker (minimal COOP/COEP injector for GitHub Pages) */
+/*! coi-serviceworker + OPFS Range-enabled image server for Static Unkernel IDE */
 if (typeof window === "undefined") {
   self.addEventListener("install", () => self.skipWaiting());
   self.addEventListener("activate", (event) => event.waitUntil(self.clients.claim()));
+
+  async function serveOpfsImage(request, filename) {
+    try {
+      const root = await navigator.storage.getDirectory();
+      const appDir = await root.getDirectoryHandle("unkernel-ide", { create: false });
+      const modDir = await appDir.getDirectoryHandle("modules", { create: false });
+      const fh = await modDir.getFileHandle(filename, { create: false });
+      const file = await fh.getFile();
+      const total = file.size;
+      const etag = `"opfs-${filename}-${total}-${file.lastModified}"`;
+
+      const baseHeaders = {
+        "Content-Type": "application/octet-stream",
+        "Accept-Ranges": "bytes",
+        "ETag": etag,
+        "Cross-Origin-Embedder-Policy": "require-corp",
+        "Cross-Origin-Opener-Policy": "same-origin",
+        "Cross-Origin-Resource-Policy": "cross-origin",
+      };
+
+      if (request.method === "HEAD") {
+        return new Response(null, {
+          status: 200,
+          headers: { ...baseHeaders, "Content-Length": String(total) },
+        });
+      }
+
+      const rangeHeader = request.headers.get("range");
+      if (rangeHeader) {
+        const match = /^bytes=(\d*)-(\d*)$/.exec(rangeHeader.trim());
+        if (match) {
+          let start = match[1] ? Number(match[1]) : 0;
+          let end = match[2] ? Number(match[2]) : total - 1;
+          if (!match[1] && match[2]) {
+            start = Math.max(0, total - Number(match[2]));
+            end = total - 1;
+          }
+          end = Math.min(end, total - 1);
+          if (start > end || start >= total) {
+            return new Response(null, {
+              status: 416,
+              headers: {
+                ...baseHeaders,
+                "Content-Range": `bytes */${total}`,
+              },
+            });
+          }
+          const slice = file.slice(start, end + 1);
+          return new Response(slice, {
+            status: 206,
+            headers: {
+              ...baseHeaders,
+              "Content-Range": `bytes ${start}-${end}/${total}`,
+              "Content-Length": String(end - start + 1),
+            },
+          });
+        }
+      }
+
+      return new Response(file, {
+        status: 200,
+        headers: { ...baseHeaders, "Content-Length": String(total) },
+      });
+    } catch (err) {
+      return new Response(`OPFS image not found: ${filename}`, {
+        status: 404,
+        headers: {
+          "Cross-Origin-Resource-Policy": "cross-origin",
+        },
+      });
+    }
+  }
 
   self.addEventListener("fetch", (event) => {
     const request = event.request;
@@ -10,8 +82,14 @@ if (typeof window === "undefined") {
     }
 
     const url = new URL(request.url);
-    // Only intercept same-origin requests so cross-origin GitHub API / proxy requests pass through cleanly
     if (url.origin !== self.location.origin) {
+      return;
+    }
+
+    // Serve cached OPFS .img files with full HTTP Range (206 Partial Content) support
+    const opfsMatch = /\/__opfs_images__\/([^/]+)$/.exec(url.pathname);
+    if (opfsMatch) {
+      event.respondWith(serveOpfsImage(request, decodeURIComponent(opfsMatch[1])));
       return;
     }
 
@@ -40,7 +118,7 @@ if (typeof window === "undefined") {
   });
 } else {
   (() => {
-    if (window.crossOriginIsolated) {
+    if (window.crossOriginIsolated && navigator.serviceWorker?.controller) {
       return;
     }
     if (!window.isSecureContext || !("serviceWorker" in navigator)) {
