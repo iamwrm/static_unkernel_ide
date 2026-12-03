@@ -401,6 +401,85 @@ body,
   animation: spin 1s linear infinite;
 }
 
+.monitor-drawer {
+  width: 460px;
+}
+
+.monitor-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 8px;
+}
+
+.monitor-kpi {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.kpi-label {
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+}
+
+.kpi-val {
+  font-size: 13px;
+  font-weight: 600;
+  color: #fff;
+}
+
+.sparkline {
+  width: 100%;
+  height: 46px;
+  display: block;
+}
+
+.monitor-meta-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.proc-table {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11px;
+}
+
+.proc-row {
+  display: grid;
+  grid-template-columns: 52px 64px 1fr;
+  gap: 8px;
+  padding: 2px 0;
+}
+
+.proc-head {
+  color: var(--text-muted);
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 4px;
+}
+
+.proc-cmd {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.proc-empty {
+  color: var(--text-muted);
+  padding: 6px 0;
+}
+
 @keyframes spin {
   from {
     transform: rotate(0deg);

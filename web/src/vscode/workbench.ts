@@ -48,6 +48,7 @@ import { UnkernelTerminalBackend } from "./terminal-backend";
 
 export interface WorkbenchCallbacks {
   onOpenModules: () => void;
+  onOpenMonitor: () => void;
   onOpenSettings: () => void;
   onSyncNow: () => void;
   onPullNow: () => void;
@@ -271,6 +272,11 @@ export async function mountVSCodeWorkbench(
             category: "Unkernel",
           },
           {
+            command: "unkernel.openMonitor",
+            title: "Open System Monitor (CPU / RAM / JIT / I/O)",
+            category: "Unkernel",
+          },
+          {
             command: "unkernel.runActiveFile",
             title: "Run Active File in Linux Terminal",
             category: "Unkernel",
@@ -327,6 +333,7 @@ export async function mountVSCodeWorkbench(
   };
 
   api.commands.registerCommand("unkernel.openModules", callbacks.onOpenModules);
+  api.commands.registerCommand("unkernel.openMonitor", callbacks.onOpenMonitor);
   api.commands.registerCommand("unkernel.runActiveFile", runActiveFile);
   api.commands.registerCommand("unkernel.syncNow", callbacks.onSyncNow);
   api.commands.registerCommand("unkernel.pullNow", callbacks.onPullNow);
@@ -353,8 +360,14 @@ export async function mountVSCodeWorkbench(
 
   const modItem = api.window.createStatusBarItem(api.StatusBarAlignment.Right, 100);
   modItem.command = "unkernel.openModules";
-  modItem.tooltip = "Download & hot-mount GCC / Lean 4 ext4 .img modules";
+  modItem.tooltip = "Download & hot-mount GCC / Lean 4 .img modules";
   modItem.show();
+
+  const monitorItem = api.window.createStatusBarItem(api.StatusBarAlignment.Right, 98);
+  monitorItem.text = "$(pulse) Monitor";
+  monitorItem.tooltip = "Open live Linux System Monitor (CPU, RAM, kwemu JIT, Block/9p I/O, OPFS)";
+  monitorItem.command = "unkernel.openMonitor";
+  monitorItem.show();
 
   const syncItem = api.window.createStatusBarItem(api.StatusBarAlignment.Right, 95);
   syncItem.command = "unkernel.syncNow";

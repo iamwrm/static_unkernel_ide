@@ -14,6 +14,7 @@ import {
 } from "./sync/github-sync";
 import { mountVSCodeWorkbench, type WorkbenchHandle } from "./vscode/workbench";
 import { ModuleDrawer } from "./components/ModuleDrawer";
+import { SystemMonitorDrawer } from "./components/SystemMonitorDrawer";
 import { SyncSettingsModal } from "./components/SyncSettingsModal";
 
 export const App: React.FC = () => {
@@ -42,6 +43,7 @@ export const App: React.FC = () => {
   const [syncConfig, setSyncConfig] = useState<GitHubSyncConfig>(syncEngine.getConfig());
 
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [monitorOpen, setMonitorOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
 
   const notify = useCallback(
@@ -142,6 +144,7 @@ export const App: React.FC = () => {
             vmReadyPromise,
             {
               onOpenModules: () => setDrawerOpen(true),
+              onOpenMonitor: () => setMonitorOpen(true),
               onOpenSettings: () => setSettingsOpen(true),
               onSyncNow: () => void handleSyncNow(false),
               onPullNow: () => void handlePull(),
@@ -331,6 +334,13 @@ export const App: React.FC = () => {
           setDrawerOpen(false);
           setSettingsOpen(true);
         }}
+      />
+
+      <SystemMonitorDrawer
+        open={monitorOpen}
+        runtime={runtime}
+        vmStatus={vmStatus}
+        onClose={() => setMonitorOpen(false)}
       />
 
       <SyncSettingsModal
