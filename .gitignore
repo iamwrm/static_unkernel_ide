@@ -1,0 +1,7 @@
+node_modules/
+dist/
+dist-images/
+.DS_Store
+*.log
+*.img
+!web/public/manifest.json

@@ -1,0 +1,501 @@
+import { FsError, type Fs, type FsAttr, type FsDirEntry, type FsFile, type KernelHandle } from "unkernel";
+
+export type ModuleMountType = "overlay" | "opt";
+
+export interface BaseImageEntry {
+  id: string;
+  name: string;
+  version: string;
+  url: string;
+  size: number;
+  sha256: string;
+}
+
+export interface ModuleManifestEntry {
+  id: string;
+  name: string;
+  description: string;
+  version: string;
+  url: string;
+  size: number;
+  sha256: string;
+  mountType: ModuleMountType;
+  mountPoint: string;
+  env?: Record<string, string>;
+  verifyCmd?: string;
+}
+
+export interface ToolchainManifest {
+  schemaVersion: number;
+  generatedAt: string;
+  base: BaseImageEntry;
+  modules: ModuleManifestEntry[];
+}
+
+export type ModuleStatus =
+  | "not-cached"
+  | "downloading"
+  | "cached"
+  | "mounting"
+  | "mounted"
+  | "error";
+
+export interface ModuleState {
+  entry: ModuleManifestEntry;
+  status: ModuleStatus;
+  cachedBytes: number;
+  downloadProgress: number; // 0..1
+  versionOutput?: string;
+  error?: string;
+}
+
+const OPFS_APP_DIR = "unkernel-ide";
+const OPFS_MODULES_DIR = "modules";
+
+async function getOpfsModulesDir(): Promise<FileSystemDirectoryHandle | null> {
+  try {
+    if (
+      typeof navigator === "undefined" ||
+      !navigator.storage ||
+      typeof navigator.storage.getDirectory !== "function"
+    ) {
+      return null;
+    }
+    const root = await navigator.storage.getDirectory();
+    const appDir = await root.getDirectoryHandle(OPFS_APP_DIR, { create: true });
+    return await appDir.getDirectoryHandle(OPFS_MODULES_DIR, { create: true });
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Rewrites a GitHub Releases or external URL through a user-configured CORS proxy.
+ * Supports:
+ * - Prefix proxy: `https://my-proxy.workers.dev/?url=` or `https://my-proxy.workers.dev/proxy/`
+ * - Template proxy: `https://my-proxy.workers.dev/?target={url}`
+ */
+export function resolveProxiedUrl(targetUrl: string, proxyBase: string): string {
+  const trimmedProxy = proxyBase.trim();
+  if (!trimmedProxy) return targetUrl;
+  if (trimmedProxy.includes("{url}")) {
+    return trimmedProxy.replace("{url}", encodeURIComponent(targetUrl));
+  }
+  if (trimmedProxy.endsWith("=") || trimmedProxy.endsWith("?")) {
+    return `${trimmedProxy}${encodeURIComponent(targetUrl)}`;
+  }
+  const base = trimmedProxy.endsWith("/") ? trimmedProxy : `${trimmedProxy}/`;
+  return `${base}?url=${encodeURIComponent(targetUrl)}`;
+}
+
+/**
+ * Read-only 9p filesystem exposing cached .img files at /mnt/images/<id>.img.
+ * Uses Blob/File.slice() so even multi-hundred-MB images stream on demand with near-zero RAM.
+ */
+export class ModuleImagesFs implements Fs {
+  private files = new Map<string, Blob>();
+
+  register(filename: string, blob: Blob): void {
+    this.files.set(filename, blob);
+  }
+
+  unregister(filename: string): void {
+    this.files.delete(filename);
+  }
+
+  has(filename: string): boolean {
+    return this.files.has(filename);
+  }
+
+  getattr(path: string): FsAttr {
+    if (path === "/") {
+      return { type: "dir", mode: 0o555, size: 0 };
+    }
+    const name = path.replace(/^\/+/, "");
+    const blob = this.files.get(name);
+    if (!blob) {
+      throw new FsError("ENOENT", `No such image: ${path}`);
+    }
+    return { type: "file", mode: 0o444, size: blob.size };
+  }
+
+  readdir(path: string): FsDirEntry[] {
+    if (path !== "/") {
+      throw new FsError("ENOTDIR", `Not a directory: ${path}`);
+    }
+    return Array.from(this.files.keys()).map((name) => ({
+      name,
+      type: "file" as const,
+    }));
+  }
+
+  open(path: string): FsFile {
+    const name = path.replace(/^\/+/, "");
+    const blob = this.files.get(name);
+    if (!blob) {
+      throw new FsError("ENOENT", `No such image: ${path}`);
+    }
+    return {
+      async read(offset: number, length: number): Promise<Uint8Array> {
+        if (offset >= blob.size) return new Uint8Array(0);
+        const end = Math.min(blob.size, offset + length);
+        const ab = await blob.slice(offset, end).arrayBuffer();
+        return new Uint8Array(ab);
+      },
+      getattr(): FsAttr {
+        return { type: "file", mode: 0o444, size: blob.size };
+      },
+    };
+  }
+}
+
+async function computeSha256Hex(blob: Blob): Promise<string> {
+  if (typeof crypto === "undefined" || !crypto.subtle) return "";
+  const buf = await blob.arrayBuffer();
+  const digest = await crypto.subtle.digest("SHA-256", buf);
+  return Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+}
+
+export class ModuleManager {
+  readonly imagesFs = new ModuleImagesFs();
+  private manifest: ToolchainManifest | null = null;
+  private states = new Map<string, ModuleState>();
+  private listeners = new Set<() => void>();
+  private proxyUrl = "";
+
+  subscribe(listener: () => void): () => void {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+
+  private emit(): void {
+    for (const l of this.listeners) l();
+  }
+
+  setProxyUrl(proxyUrl: string): void {
+    this.proxyUrl = proxyUrl.trim();
+  }
+
+  getProxyUrl(): string {
+    return this.proxyUrl;
+  }
+
+  getManifest(): ToolchainManifest | null {
+    return this.manifest;
+  }
+
+  getStates(): ModuleState[] {
+    return Array.from(this.states.values());
+  }
+
+  async loadManifest(manifestUrl = "./manifest.json"): Promise<ToolchainManifest> {
+    const fetchUrl =
+      manifestUrl.startsWith("http://") || manifestUrl.startsWith("https://")
+        ? resolveProxiedUrl(manifestUrl, this.proxyUrl)
+        : manifestUrl;
+
+    const resp = await fetch(fetchUrl);
+    if (!resp.ok) {
+      throw new Error(`Failed to fetch manifest (${resp.status}): ${fetchUrl}`);
+    }
+    const manifest = (await resp.json()) as ToolchainManifest;
+    this.manifest = manifest;
+
+    const opfsDir = await getOpfsModulesDir();
+    for (const entry of manifest.modules) {
+      const existing = this.states.get(entry.id);
+      let cachedBlob: Blob | null = null;
+      if (opfsDir) {
+        try {
+          const fh = await opfsDir.getFileHandle(`${entry.id}.img`);
+          const file = await fh.getFile();
+          if (file.size > 0) {
+            cachedBlob = file;
+          }
+        } catch {
+          // Not cached yet
+        }
+      }
+
+      if (cachedBlob) {
+        this.imagesFs.register(`${entry.id}.img`, cachedBlob);
+      }
+
+      this.states.set(entry.id, {
+        entry,
+        status: existing?.status === "mounted" ? "mounted" : cachedBlob ? "cached" : "not-cached",
+        cachedBytes: cachedBlob?.size ?? 0,
+        downloadProgress: cachedBlob ? 1 : 0,
+        versionOutput: existing?.versionOutput,
+      });
+    }
+
+    this.emit();
+    return manifest;
+  }
+
+  async getCachedBaseImageUrl(): Promise<string | null> {
+    const opfsDir = await getOpfsModulesDir();
+    if (!opfsDir) return null;
+    try {
+      const fh = await opfsDir.getFileHandle("base.img");
+      const file = await fh.getFile();
+      if (file.size > 0) {
+        return URL.createObjectURL(file);
+      }
+    } catch {
+      // Not cached
+    }
+    return null;
+  }
+
+  async importLocalImage(moduleId: string, file: File): Promise<void> {
+    const state = this.states.get(moduleId);
+    if (!state) throw new Error(`Unknown module: ${moduleId}`);
+
+    const opfsDir = await getOpfsModulesDir();
+    let storedBlob: Blob = file;
+    if (opfsDir) {
+      const fh = await opfsDir.getFileHandle(`${moduleId}.img`, { create: true });
+      const writable = await fh.createWritable();
+      await file.stream().pipeTo(writable);
+      storedBlob = await fh.getFile();
+    }
+
+    this.imagesFs.register(`${moduleId}.img`, storedBlob);
+    this.states.set(moduleId, {
+      ...state,
+      status: "cached",
+      cachedBytes: storedBlob.size,
+      downloadProgress: 1,
+      error: undefined,
+    });
+    this.emit();
+  }
+
+  async downloadModule(moduleId: string): Promise<void> {
+    const state = this.states.get(moduleId);
+    if (!state) throw new Error(`Unknown module: ${moduleId}`);
+
+    const url = resolveProxiedUrl(state.entry.url, this.proxyUrl);
+    this.states.set(moduleId, {
+      ...state,
+      status: "downloading",
+      downloadProgress: 0,
+      error: undefined,
+    });
+    this.emit();
+
+    try {
+      const resp = await fetch(url, { mode: "cors" });
+      if (!resp.ok) {
+        throw new Error(
+          `HTTP ${resp.status} downloading ${state.entry.id}.img. If downloading from GitHub Releases, configure a CORS Proxy URL in Settings or import a local .img file.`
+        );
+      }
+
+      const contentLength =
+        Number(resp.headers.get("content-length")) || state.entry.size || 0;
+
+      const opfsDir = await getOpfsModulesDir();
+      let storedBlob: Blob;
+
+      if (opfsDir && resp.body) {
+        const fh = await opfsDir.getFileHandle(`${moduleId}.img`, { create: true });
+        const writable = await fh.createWritable();
+        const reader = resp.body.getReader();
+        let received = 0;
+
+        try {
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            if (value) {
+              await writable.write(value);
+              received += value.byteLength;
+              const cur = this.states.get(moduleId);
+              if (cur) {
+                this.states.set(moduleId, {
+                  ...cur,
+                  cachedBytes: received,
+                  downloadProgress: contentLength > 0 ? Math.min(received / contentLength, 0.99) : 0.5,
+                });
+                this.emit();
+              }
+            }
+          }
+          await writable.close();
+        } catch (err) {
+          await writable.abort().catch(() => {});
+          throw err;
+        }
+        storedBlob = await fh.getFile();
+      } else {
+        storedBlob = await resp.blob();
+      }
+
+      if (state.entry.sha256) {
+        const actualSha = await computeSha256Hex(storedBlob);
+        if (actualSha && actualSha !== state.entry.sha256.toLowerCase()) {
+          throw new Error(
+            `SHA-256 mismatch for ${moduleId}.img (expected ${state.entry.sha256.slice(0, 12)}..., got ${actualSha.slice(0, 12)}...)`
+          );
+        }
+      }
+
+      this.imagesFs.register(`${moduleId}.img`, storedBlob);
+      this.states.set(moduleId, {
+        ...state,
+        status: "cached",
+        cachedBytes: storedBlob.size,
+        downloadProgress: 1,
+        error: undefined,
+      });
+      this.emit();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.states.set(moduleId, {
+        ...state,
+        status: "error",
+        error: msg,
+      });
+      this.emit();
+      throw err;
+    }
+  }
+
+  async mountModule(vm: KernelHandle, moduleId: string): Promise<string> {
+    const state = this.states.get(moduleId);
+    if (!state) throw new Error(`Unknown module: ${moduleId}`);
+
+    if (!this.imagesFs.has(`${moduleId}.img`)) {
+      await this.downloadModule(moduleId);
+    }
+
+    const updated = this.states.get(moduleId)!;
+    this.states.set(moduleId, {
+      ...updated,
+      status: "mounting",
+      error: undefined,
+    });
+    this.emit();
+
+    const { entry } = updated;
+    const imgPath = `/mnt/images/${entry.id}.img`;
+
+    try {
+      let mountScript = "";
+      if (entry.mountType === "opt") {
+        mountScript = [
+          `set -e`,
+          `mkdir -p "${entry.mountPoint}"`,
+          `if ! mountpoint -q "${entry.mountPoint}" 2>/dev/null; then`,
+          `  mount -o ro,loop "${imgPath}" "${entry.mountPoint}"`,
+          `fi`,
+          `mkdir -p /etc/profile.d`,
+          `if [ -d "${entry.mountPoint}/bin" ]; then`,
+          `  grep -q "${entry.mountPoint}/bin" /etc/profile.d/unkernel-modules.sh 2>/dev/null || echo 'export PATH="${entry.mountPoint}/bin:$PATH"' >> /etc/profile.d/unkernel-modules.sh`,
+          `fi`,
+        ].join("\n");
+      } else {
+        // OverlayFS mount over entry.mountPoint (e.g. /usr)
+        const lowerMount = `/mnt/modules/${entry.id}`;
+        const upperDir = `/tmp/overlay/${entry.id}-upper`;
+        const workDir = `/tmp/overlay/${entry.id}-work`;
+        mountScript = [
+          `set -e`,
+          `mkdir -p "${lowerMount}" "${upperDir}" "${workDir}"`,
+          `if ! mountpoint -q "${lowerMount}" 2>/dev/null; then`,
+          `  mount -o ro,loop "${imgPath}" "${lowerMount}"`,
+          `fi`,
+          `mount -t overlay overlay -o "lowerdir=${lowerMount}:${entry.mountPoint},upperdir=${upperDir},workdir=${workDir}" "${entry.mountPoint}"`,
+        ].join("\n");
+      }
+
+      const mountRes = await vm.exec("/bin/sh", ["-c", mountScript], {
+        user: "root",
+      });
+      if (mountRes.exitCode !== 0) {
+        throw new Error(
+          `Mount failed (exit ${mountRes.exitCode}): ${mountRes.stderr || mountRes.stdout}`
+        );
+      }
+
+      let versionOutput = "Mounted";
+      if (entry.verifyCmd) {
+        const verifyScript = [
+          `[ -f /etc/profile.d/unkernel-modules.sh ] && . /etc/profile.d/unkernel-modules.sh`,
+          entry.verifyCmd,
+        ].join("\n");
+        const verRes = await vm.exec("/bin/sh", ["-c", verifyScript], {
+          user: "root",
+        });
+        if (verRes.exitCode === 0 && verRes.stdout.trim()) {
+          versionOutput = verRes.stdout.trim();
+        } else {
+          versionOutput = `Mounted (verify: ${verRes.stderr.trim() || "ok"})`;
+        }
+      }
+
+      this.states.set(moduleId, {
+        ...updated,
+        status: "mounted",
+        versionOutput,
+        error: undefined,
+      });
+      this.emit();
+      return versionOutput;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.states.set(moduleId, {
+        ...updated,
+        status: "error",
+        error: msg,
+      });
+      this.emit();
+      throw err;
+    }
+  }
+
+  async unmountModule(vm: KernelHandle, moduleId: string): Promise<void> {
+    const state = this.states.get(moduleId);
+    if (!state) return;
+
+    const { entry } = state;
+    const script =
+      entry.mountType === "opt"
+        ? `umount "${entry.mountPoint}" 2>/dev/null || true`
+        : `umount "${entry.mountPoint}" 2>/dev/null || true; umount "/mnt/modules/${entry.id}" 2>/dev/null || true`;
+
+    await vm.exec("/bin/sh", ["-c", script], { user: "root" });
+
+    this.states.set(moduleId, {
+      ...state,
+      status: this.imagesFs.has(`${moduleId}.img`) ? "cached" : "not-cached",
+      versionOutput: undefined,
+      error: undefined,
+    });
+    this.emit();
+  }
+
+  async clearCache(moduleId: string): Promise<void> {
+    const state = this.states.get(moduleId);
+    if (!state) return;
+    const opfsDir = await getOpfsModulesDir();
+    if (opfsDir) {
+      await opfsDir.removeEntry(`${moduleId}.img`).catch(() => {});
+    }
+    this.imagesFs.unregister(`${moduleId}.img`);
+    this.states.set(moduleId, {
+      ...state,
+      status: "not-cached",
+      cachedBytes: 0,
+      downloadProgress: 0,
+      versionOutput: undefined,
+      error: undefined,
+    });
+    this.emit();
+  }
+}

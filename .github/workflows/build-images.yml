@@ -1,0 +1,84 @@
+name: Build Toolchain Images
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Release tag to publish images to"
+        required: false
+        default: "images-latest"
+      lean_version:
+        description: "Lean 4 version to package"
+        required: false
+        default: "4.16.0"
+  push:
+    branches: [main]
+    paths:
+      - "images/**"
+      - ".github/workflows/build-images.yml"
+
+permissions:
+  contents: write
+
+jobs:
+  build-images:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up QEMU (linux/arm64)
+        uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm64
+
+      - name: Install ext4 & archive tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y e2fsprogs rsync zstd curl
+
+      - name: Build unified base.img
+        run: |
+          chmod +x images/scripts/*.sh images/base/build.sh images/modules/*/build.sh
+          OUT_DIR="$PWD/dist-images" bash images/base/build.sh
+
+      - name: Build gcc.img (OverlayFS delta)
+        run: |
+          OUT_DIR="$PWD/dist-images" bash images/modules/gcc/build.sh
+
+      - name: Build lean4.img (/opt/lean4 standalone)
+        env:
+          LEAN_VERSION: ${{ inputs.lean_version || '4.16.0' }}
+        run: |
+          OUT_DIR="$PWD/dist-images" bash images/modules/lean4/build.sh
+
+      - name: Generate manifest.json
+        env:
+          TAG: ${{ inputs.release_tag || 'images-latest' }}
+          LEAN_VERSION: ${{ inputs.lean_version || '4.16.0' }}
+        run: |
+          BASE_URL="https://github.com/${{ github.repository }}/releases/download/${TAG}"
+          bash images/scripts/generate-manifest.sh "$PWD/dist-images" "$BASE_URL" "${TAG}" "${LEAN_VERSION}"
+          cat "$PWD/dist-images/manifest.json"
+
+      - name: Publish to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.release_tag || 'images-latest' }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" \
+              dist-images/base.img \
+              dist-images/gcc.img \
+              dist-images/lean4.img \
+              dist-images/manifest.json \
+              --clobber
+          else
+            gh release create "$TAG" \
+              dist-images/base.img \
+              dist-images/gcc.img \
+              dist-images/lean4.img \
+              dist-images/manifest.json \
+              --title "Toolchain Images (${TAG})" \
+              --notes "Automated build of unified Debian 13 (arm64) base.img, gcc.img, lean4.img, and manifest.json."
+          fi

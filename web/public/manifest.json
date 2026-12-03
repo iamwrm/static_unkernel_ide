@@ -1,0 +1,42 @@
+{
+  "schemaVersion": 1,
+  "generatedAt": "2026-12-03T00:00:00Z",
+  "base": {
+    "id": "base",
+    "name": "Debian 13 Unified Base (arm64)",
+    "version": "images-latest",
+    "url": "https://github.com/iamwrm/static_unkernel_ide/releases/download/images-latest/base.img",
+    "size": 0,
+    "sha256": ""
+  },
+  "modules": [
+    {
+      "id": "gcc",
+      "name": "GCC / G++ / GDB Toolchain",
+      "description": "GNU C/C++ compiler, make, and gdb built on the unified Debian 13 arm64 base (OverlayFS over /usr).",
+      "version": "images-latest",
+      "url": "https://github.com/iamwrm/static_unkernel_ide/releases/download/images-latest/gcc.img",
+      "size": 0,
+      "sha256": "",
+      "mountType": "overlay",
+      "mountPoint": "/usr",
+      "env": {},
+      "verifyCmd": "gcc --version | head -n 1"
+    },
+    {
+      "id": "lean4",
+      "name": "Lean 4 Theorem Prover",
+      "description": "Official Lean 4.16.0 linux_aarch64 toolchain (standalone read-only mount at /opt/lean4).",
+      "version": "4.16.0",
+      "url": "https://github.com/iamwrm/static_unkernel_ide/releases/download/images-latest/lean4.img",
+      "size": 0,
+      "sha256": "",
+      "mountType": "opt",
+      "mountPoint": "/opt/lean4",
+      "env": {
+        "PATH": "/opt/lean4/bin:$PATH"
+      },
+      "verifyCmd": "lean --version"
+    }
+  ]
+}
