@@ -12,6 +12,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     kmod \
     util-linux \
     procps \
+    erofs-utils \
+    e2fsprogs \
     && rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/*
 
 # Pre-create mount points for 9p workspace, loop images, and toolchain modules

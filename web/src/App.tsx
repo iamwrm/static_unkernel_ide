@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { WorkspaceFS } from "./runtime/workspace-fs";
 import {
   ModuleManager,
+  type BakeImageOptions,
   type BaseImageState,
   type ModuleState,
 } from "./runtime/module-manager";
@@ -210,6 +211,46 @@ export const App: React.FC = () => {
     notify("Removed base.img from OPFS cache.");
   }, [moduleMgr, notify]);
 
+  const handleBakeModule = useCallback(
+    async (opts: BakeImageOptions) => {
+      const k = runtime.getKernel();
+      if (!k) {
+        throw new Error("Linux VM is not running yet.");
+      }
+      const { sizeBytes, format } = await moduleMgr.bakeImage(k, opts);
+      const mb = (sizeBytes / (1024 * 1024)).toFixed(2);
+      notify(`Baked ${opts.id}.img (${mb} MiB, ${format}) and cached in OPFS!`);
+    },
+    [moduleMgr, notify, runtime]
+  );
+
+  const handleExportModule = useCallback(
+    async (id: string) => {
+      const blob = await moduleMgr.getCachedImageBlob(id);
+      if (!blob) {
+        notify(`No cached .img found for '${id}'.`, "warn");
+        return;
+      }
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `${id}.img`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 10000);
+    },
+    [moduleMgr, notify]
+  );
+
+  const handleRemoveCustomModule = useCallback(
+    async (id: string) => {
+      await moduleMgr.removeCustomModule(id);
+      notify(`Removed custom module '${id}'.`);
+    },
+    [moduleMgr, notify]
+  );
+
   const handleLoadModule = useCallback(
     async (id: string) => {
       const k = runtime.getKernel();
@@ -283,6 +324,9 @@ export const App: React.FC = () => {
         onUnloadModule={(id) => void handleUnloadModule(id)}
         onImportLocal={(id, file) => void handleImportLocal(id, file)}
         onClearCache={(id) => void moduleMgr.clearCache(id)}
+        onBakeModule={handleBakeModule}
+        onExportModule={(id) => void handleExportModule(id)}
+        onRemoveCustomModule={(id) => void handleRemoveCustomModule(id)}
         onOpenSettings={() => {
           setDrawerOpen(false);
           setSettingsOpen(true);

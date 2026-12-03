@@ -1,18 +1,25 @@
-import React, { useRef } from "react";
+import React, { useRef, useState } from "react";
 import {
   CheckCircle2,
   Cpu,
   Download,
+  Flame,
   HardDrive,
   Loader2,
   Package,
   Play,
+  Save,
   Trash2,
   Unplug,
   Upload,
   X,
 } from "lucide-react";
-import type { BaseImageState, ModuleState } from "../runtime/module-manager";
+import type {
+  BakeImageOptions,
+  BaseImageState,
+  ModuleMountType,
+  ModuleState,
+} from "../runtime/module-manager";
 
 interface ModuleDrawerProps {
   open: boolean;
@@ -29,6 +36,9 @@ interface ModuleDrawerProps {
   onUnloadModule: (id: string) => void;
   onImportLocal: (id: string, file: File) => void;
   onClearCache: (id: string) => void;
+  onBakeModule: (opts: BakeImageOptions) => Promise<void>;
+  onExportModule: (id: string) => void;
+  onRemoveCustomModule: (id: string) => void;
   onOpenSettings: () => void;
 }
 
@@ -53,12 +63,46 @@ export const ModuleDrawer: React.FC<ModuleDrawerProps> = ({
   onUnloadModule,
   onImportLocal,
   onClearCache,
+  onBakeModule,
+  onExportModule,
+  onRemoveCustomModule,
   onOpenSettings,
 }) => {
   const baseInputRef = useRef<HTMLInputElement | null>(null);
   const fileInputRefs = useRef<Record<string, HTMLInputElement | null>>({});
 
+  const [bakeOpen, setBakeOpen] = useState(false);
+  const [bakeId, setBakeId] = useState("my-tools");
+  const [bakeName, setBakeName] = useState("My Custom Toolchain");
+  const [bakeSourceDir, setBakeSourceDir] = useState("/work");
+  const [bakeMountType, setBakeMountType] = useState<ModuleMountType>("opt");
+  const [bakeMountPoint, setBakeMountPoint] = useState("/opt/my-tools");
+  const [bakeVerifyCmd, setBakeVerifyCmd] = useState("");
+  const [baking, setBaking] = useState(false);
+  const [bakeError, setBakeError] = useState<string | null>(null);
+
   if (!open) return null;
+
+  const handleBakeSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBaking(true);
+    setBakeError(null);
+    try {
+      await onBakeModule({
+        id: bakeId,
+        name: bakeName,
+        sourceDir: bakeSourceDir,
+        mountType: bakeMountType,
+        mountPoint: bakeMountType === "overlay" ? "/usr" : bakeMountPoint,
+        verifyCmd: bakeVerifyCmd || undefined,
+      });
+      setBakeOpen(false);
+    } catch (err) {
+      setBakeError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBaking(false);
+    }
+  };
 
   return (
     <div className="drawer-backdrop" onClick={onClose}>
@@ -68,12 +112,142 @@ export const ModuleDrawer: React.FC<ModuleDrawerProps> = ({
             <Package size={16} />
             <span>Toolchain Modules (.img Hot-Mount)</span>
           </div>
-          <button className="icon-btn" onClick={onClose}>
-            <X size={16} />
-          </button>
+          <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+            <button
+              className="btn btn-sm"
+              onClick={() => setBakeOpen((v) => !v)}
+              title="Pack a directory from the running Linux VM into a reusable .img"
+            >
+              <Flame size={13} />
+              Bake .img
+            </button>
+            <button className="icon-btn" onClick={onClose}>
+              <X size={16} />
+            </button>
+          </div>
         </div>
 
         <div className="drawer-body">
+          {bakeOpen && (
+            <form className="module-card" onSubmit={(e) => void handleBakeSubmit(e)}>
+              <div className="module-name">
+                <Flame
+                  size={13}
+                  style={{ verticalAlign: "-2px", marginRight: 5 }}
+                />
+                Bake Custom .img from Linux VM
+              </div>
+              <p className="module-desc">
+                Packs any directory inside the running VM using{" "}
+                <code>mkfs.erofs</code> (zstd) or <code>mke2fs</code> into a
+                reusable <code>.img</code> cached in OPFS &amp; exportable to
+                disk.
+              </p>
+
+              <div className="form-row">
+                <label style={{ flex: 1 }}>
+                  Module ID
+                  <input
+                    type="text"
+                    required
+                    value={bakeId}
+                    onChange={(e) => {
+                      const next = e.target.value;
+                      setBakeId(next);
+                      if (bakeMountType === "opt") {
+                        setBakeMountPoint(`/opt/${next.trim() || "custom"}`);
+                      }
+                    }}
+                    placeholder="my-tools"
+                  />
+                </label>
+                <label style={{ flex: 1.4 }}>
+                  Display Name
+                  <input
+                    type="text"
+                    value={bakeName}
+                    onChange={(e) => setBakeName(e.target.value)}
+                    placeholder="My Custom Toolchain"
+                  />
+                </label>
+              </div>
+
+              <label>
+                Source Directory in Linux VM
+                <input
+                  type="text"
+                  required
+                  value={bakeSourceDir}
+                  onChange={(e) => setBakeSourceDir(e.target.value)}
+                  placeholder="/opt/my-tools or /work"
+                />
+              </label>
+
+              <div className="form-row">
+                <label style={{ flex: 1 }}>
+                  Mount Mode
+                  <select
+                    value={bakeMountType}
+                    onChange={(e) => {
+                      const t = e.target.value as ModuleMountType;
+                      setBakeMountType(t);
+                      setBakeMountPoint(
+                        t === "overlay" ? "/usr" : `/opt/${bakeId.trim() || "custom"}`
+                      );
+                    }}
+                  >
+                    <option value="opt">Standalone (/opt/...)</option>
+                    <option value="overlay">OverlayFS (/usr)</option>
+                  </select>
+                </label>
+                <label style={{ flex: 1.2 }}>
+                  Mount Point
+                  <input
+                    type="text"
+                    required
+                    value={bakeMountPoint}
+                    onChange={(e) => setBakeMountPoint(e.target.value)}
+                    placeholder="/opt/my-tools"
+                  />
+                </label>
+              </div>
+
+              <label>
+                Verify Command (optional)
+                <input
+                  type="text"
+                  value={bakeVerifyCmd}
+                  onChange={(e) => setBakeVerifyCmd(e.target.value)}
+                  placeholder="ls -la /opt/my-tools"
+                />
+              </label>
+
+              {bakeError && <div className="module-error">{bakeError}</div>}
+
+              <div style={{ display: "flex", justifyContent: "flex-end", gap: 6 }}>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => setBakeOpen(false)}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="btn btn-primary btn-sm"
+                  disabled={baking || !vmReady}
+                >
+                  {baking ? (
+                    <Loader2 size={12} className="spin" />
+                  ) : (
+                    <Flame size={12} />
+                  )}
+                  {baking ? "Baking..." : "Bake & Cache .img"}
+                </button>
+              </div>
+            </form>
+          )}
+
           <div className="info-banner">
             <strong>zstd-compressed EROFS images</strong> are cached directly in
             OPFS and decompressed on-demand by the Linux kernel (zero extraction
@@ -308,12 +482,31 @@ export const ModuleDrawer: React.FC<ModuleDrawerProps> = ({
                       Local .img
                     </button>
 
-                    {isCached && !isMounted && (
+                    {isCached && (
                       <button
                         className="btn btn-sm"
                         disabled={busy}
-                        title="Remove from OPFS cache"
-                        onClick={() => onClearCache(mod.entry.id)}
+                        title={`Download ${mod.entry.id}.img to disk`}
+                        onClick={() => onExportModule(mod.entry.id)}
+                      >
+                        <Save size={12} />
+                      </button>
+                    )}
+
+                    {(isCached || mod.entry.custom) && !isMounted && (
+                      <button
+                        className="btn btn-sm"
+                        disabled={busy}
+                        title={
+                          mod.entry.custom
+                            ? "Delete custom module"
+                            : "Remove from OPFS cache"
+                        }
+                        onClick={() =>
+                          mod.entry.custom
+                            ? onRemoveCustomModule(mod.entry.id)
+                            : onClearCache(mod.entry.id)
+                        }
                       >
                         <Trash2 size={12} />
                       </button>
@@ -331,7 +524,7 @@ export const ModuleDrawer: React.FC<ModuleDrawerProps> = ({
                     ) : (
                       <button
                         className="btn btn-primary btn-sm"
-                        disabled={busy || !vmReady}
+                        disabled={busy || !vmReady || (!isCached && !mod.entry.url)}
                         onClick={() => onLoadModule(mod.entry.id)}
                       >
                         {busy ? (

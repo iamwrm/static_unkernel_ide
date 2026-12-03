@@ -23,6 +23,16 @@ export interface ModuleManifestEntry {
   mountPoint: string;
   env?: Record<string, string>;
   verifyCmd?: string;
+  custom?: boolean;
+}
+
+export interface BakeImageOptions {
+  id: string;
+  name: string;
+  sourceDir: string;
+  mountType: ModuleMountType;
+  mountPoint: string;
+  verifyCmd?: string;
 }
 
 export interface ToolchainManifest {
@@ -66,6 +76,28 @@ export interface ModuleState {
 
 const OPFS_APP_DIR = "unkernel-ide";
 const OPFS_MODULES_DIR = "modules";
+const CUSTOM_MODULES_STORAGE_KEY = "unkernel-ide-custom-modules-v1";
+
+function loadCustomModuleEntries(): ModuleManifestEntry[] {
+  try {
+    if (typeof localStorage === "undefined") return [];
+    const raw = localStorage.getItem(CUSTOM_MODULES_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as ModuleManifestEntry[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveCustomModuleEntries(entries: ModuleManifestEntry[]): void {
+  try {
+    if (typeof localStorage === "undefined") return;
+    localStorage.setItem(CUSTOM_MODULES_STORAGE_KEY, JSON.stringify(entries));
+  } catch {
+    // ignore storage quota errors
+  }
+}
 
 async function getOpfsModulesDir(): Promise<FileSystemDirectoryHandle | null> {
   try {
@@ -258,7 +290,8 @@ export class ModuleManager {
       downloadProgress: baseCachedSize > 0 ? 1 : 0,
     };
 
-    for (const entry of manifest.modules) {
+    const allEntries = [...manifest.modules, ...loadCustomModuleEntries()];
+    for (const entry of allEntries) {
       const existing = this.states.get(entry.id);
       let cachedBlob: Blob | null = null;
       if (opfsDir) {
@@ -678,6 +711,145 @@ export class ModuleManager {
       versionOutput: undefined,
       error: undefined,
     });
+    this.emit();
+  }
+
+  /**
+   * Bake a directory inside the running Linux VM into a compressed EROFS (or ext4 fallback) .img,
+   * cache it in OPFS, and register it as a persistent custom module.
+   */
+  async bakeImage(
+    vm: KernelHandle,
+    opts: BakeImageOptions
+  ): Promise<{ sizeBytes: number; format: string }> {
+    const cleanId = opts.id
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9_-]/g, "-");
+    if (!cleanId) {
+      throw new Error("Module ID must contain letters or numbers.");
+    }
+    if (!opts.sourceDir.startsWith("/")) {
+      throw new Error("Source directory must be an absolute path (e.g. /work or /opt/mytool).");
+    }
+
+    const outTmp = `/tmp/bake-${cleanId}.img`;
+    const label = `kwmod_${cleanId}`.slice(0, 16);
+
+    const bakeScript = [
+      `set -e`,
+      `SRC="${opts.sourceDir}"`,
+      `OUT="${outTmp}"`,
+      `if [ ! -d "$SRC" ]; then echo "Source directory does not exist: $SRC" >&2; exit 1; fi`,
+      `rm -f "$OUT"`,
+      `if command -v mkfs.erofs >/dev/null 2>&1; then`,
+      `  if mkfs.erofs -zzstd,6 -C131072 -L "${label}" "$OUT" "$SRC" >/dev/null 2>&1; then`,
+      `    echo "FORMAT=erofs-zstd"`,
+      `  else`,
+      `    mkfs.erofs -L "${label}" "$OUT" "$SRC" >/dev/null`,
+      `    echo "FORMAT=erofs"`,
+      `  fi`,
+      `elif command -v mksquashfs >/dev/null 2>&1; then`,
+      `  mksquashfs "$SRC" "$OUT" -comp zstd -noappend -quiet`,
+      `  echo "FORMAT=squashfs-zstd"`,
+      `elif command -v mke2fs >/dev/null 2>&1; then`,
+      `  KB=$(du -sk "$SRC" | awk '{print $1}')`,
+      `  MB=$(( (KB + KB / 5 + 8192) / 1024 ))`,
+      `  [ "$MB" -lt 4 ] && MB=4`,
+      `  truncate -s "\${MB}M" "$OUT"`,
+      `  mke2fs -t ext4 -L "${label}" -O ^has_journal -m 0 -d "$SRC" -F "$OUT" >/dev/null 2>&1`,
+      `  echo "FORMAT=ext4"`,
+      `else`,
+      `  echo "No filesystem packer found (install erofs-utils or e2fsprogs, or boot Debian base.img)." >&2`,
+      `  exit 127`,
+      `fi`,
+    ].join("\n");
+
+    const res = await vm.exec("/bin/sh", ["-c", bakeScript], { user: "root" });
+    if (res.exitCode !== 0) {
+      throw new Error(
+        `Bake failed (exit ${res.exitCode}): ${(res.stderr || res.stdout).trim()}`
+      );
+    }
+
+    const fmtMatch = /FORMAT=([a-z0-9-]+)/.exec(res.stdout);
+    const format = fmtMatch ? fmtMatch[1] : "img";
+
+    // Read baked image bytes from guest over vsock
+    const readRes = await vm.exec("/bin/cat", [outTmp], {
+      user: "root",
+      encoding: "buffer",
+      maxBuffer: 512 * 1024 * 1024,
+    });
+    await vm.exec("/bin/rm", ["-f", outTmp], { user: "root" }).catch(() => {});
+
+    if (readRes.exitCode !== 0 || readRes.stdout.byteLength === 0) {
+      throw new Error("Failed to read baked .img from guest VM.");
+    }
+
+    const bytes = new Uint8Array(readRes.stdout.byteLength);
+    bytes.set(readRes.stdout);
+    const blob = new Blob([bytes], { type: "application/octet-stream" });
+
+    const opfsDir = await getOpfsModulesDir();
+    let storedBlob: Blob = blob;
+    if (opfsDir) {
+      const fh = await opfsDir.getFileHandle(`${cleanId}.img`, { create: true });
+      const writable = await fh.createWritable();
+      await writable.write(bytes);
+      await writable.close();
+      storedBlob = await fh.getFile();
+    }
+
+    const entry: ModuleManifestEntry = {
+      id: cleanId,
+      name: opts.name.trim() || cleanId,
+      description: `Custom baked ${format} image from ${opts.sourceDir}`,
+      version: "custom",
+      url: "",
+      size: storedBlob.size,
+      sha256: "",
+      mountType: opts.mountType,
+      mountPoint: opts.mountPoint.trim() || `/opt/${cleanId}`,
+      verifyCmd: opts.verifyCmd?.trim() || undefined,
+      custom: true,
+    };
+
+    const customs = loadCustomModuleEntries().filter((e) => e.id !== cleanId);
+    customs.push(entry);
+    saveCustomModuleEntries(customs);
+
+    this.imagesFs.register(`${cleanId}.img`, storedBlob);
+    this.states.set(cleanId, {
+      entry,
+      status: "cached",
+      cachedBytes: storedBlob.size,
+      downloadProgress: 1,
+      error: undefined,
+    });
+    this.emit();
+
+    return { sizeBytes: storedBlob.size, format };
+  }
+
+  async getCachedImageBlob(moduleId: string): Promise<Blob | null> {
+    const opfsDir = await getOpfsModulesDir();
+    if (opfsDir) {
+      try {
+        const fh = await opfsDir.getFileHandle(`${moduleId}.img`);
+        return await fh.getFile();
+      } catch {
+        // fall through
+      }
+    }
+    return null;
+  }
+
+  async removeCustomModule(moduleId: string): Promise<void> {
+    await this.clearCache(moduleId);
+    const customs = loadCustomModuleEntries().filter((e) => e.id !== moduleId);
+    saveCustomModuleEntries(customs);
+    this.states.delete(moduleId);
     this.emit();
   }
 }
