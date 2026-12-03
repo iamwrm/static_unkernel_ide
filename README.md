@@ -40,11 +40,19 @@ bash images/modules/gcc/build.sh
 bash images/modules/lean4/build.sh
 ```
 
-## Deploying the Optional GitHub CORS Proxy (Cloudflare Workers)
+## Running the Optional GitHub CORS Proxy
 
 GitHub Release downloads redirect to `objects.githubusercontent.com`, which does not return `Access-Control-Allow-Origin` or `Cross-Origin-Resource-Policy: cross-origin` headers required under `COEP: require-corp`.
 
-Deploy the included allowlisted proxy in 1 minute:
+### Option A: Local Proxy on `127.0.0.1` (Zero Dependencies)
+
+```bash
+node proxy/local-proxy.mjs
+```
+
+Then paste `http://127.0.0.1:8787/?url=` into **Settings → Image / Release CORS Proxy URL** (and optionally `http://127.0.0.1:8787` into **GitHub API Proxy URL**). Includes `Access-Control-Allow-Private-Network: true` for Chrome/Edge from `https://iamwrm.github.io`.
+
+### Option B: Cloudflare Workers
 
 ```bash
 cd proxy

@@ -25,6 +25,7 @@ const ALLOWED_HOSTS = new Set([
 function corsHeaders(extra = {}) {
   return {
     "Access-Control-Allow-Origin": "*",
+    "Access-Control-Allow-Private-Network": "true",
     "Access-Control-Allow-Methods": "GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS",
     "Access-Control-Allow-Headers":
       "Authorization, Content-Type, Accept, Range, If-Match, If-None-Match, X-GitHub-Api-Version",
