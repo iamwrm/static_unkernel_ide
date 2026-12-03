@@ -25,6 +25,8 @@ import getLifecycleServiceOverride from "@codingame/monaco-vscode-lifecycle-serv
 import getExtensionsServiceOverride, {
   ExtensionHostKind,
 } from "@codingame/monaco-vscode-extensions-service-override";
+import getExtensionGalleryServiceOverride from "@codingame/monaco-vscode-extension-gallery-service-override";
+import getPreferencesServiceOverride from "@codingame/monaco-vscode-preferences-service-override";
 import getStatusBarServiceOverride from "@codingame/monaco-vscode-view-status-bar-service-override";
 import getTitleBarServiceOverride from "@codingame/monaco-vscode-view-title-bar-service-override";
 import getWorkingCopyServiceOverride from "@codingame/monaco-vscode-working-copy-service-override";
@@ -67,6 +69,14 @@ function setupMonacoWorkers(): void {
     editorWorkerService: () =>
       new Worker(
         new URL("monaco-editor/esm/vs/editor/editor.worker.js", import.meta.url),
+        { type: "module" }
+      ),
+    extensionHostWorkerMain: () =>
+      new Worker(
+        new URL(
+          "@codingame/monaco-vscode-api/workers/extensionHost.worker",
+          import.meta.url
+        ),
         { type: "module" }
       ),
     TextMateWorker: () =>
@@ -220,7 +230,9 @@ export async function mountVSCodeWorkbench(
       ...getThemeServiceOverride(),
       ...getLanguagesServiceOverride(),
       ...getLifecycleServiceOverride(),
-      ...getExtensionsServiceOverride(),
+      ...getExtensionsServiceOverride({ enableWorkerExtensionHost: true }),
+      ...getExtensionGalleryServiceOverride({ webOnly: true }),
+      ...getPreferencesServiceOverride(),
       ...getStatusBarServiceOverride(),
       ...getTitleBarServiceOverride(),
       ...getWorkingCopyServiceOverride(),
@@ -241,6 +253,15 @@ export async function mountVSCodeWorkbench(
       productConfiguration: {
         nameShort: "Static Unkernel IDE",
         nameLong: "Static Unkernel IDE (VS Code Web + Offline Linux Wasm)",
+        extensionsGallery: {
+          serviceUrl: "https://open-vsx.org/vscode/gallery",
+          resourceUrlTemplate:
+            "https://open-vsx.org/vscode/unpkg/{publisher}/{name}/{version}/{path}",
+          extensionUrlTemplate:
+            "https://open-vsx.org/vscode/gallery/{publisher}/{name}/latest",
+          controlUrl: "",
+          nlsBaseUrl: "",
+        },
       },
       defaultLayout: {
         editors: [
