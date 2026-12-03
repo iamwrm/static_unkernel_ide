@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Build gcc.img (OverlayFS delta over /usr from the exact same debian:13-slim arm64 base)
+# Build gcc.img (zstd-compressed EROFS OverlayFS delta over /usr from unified debian:13-slim arm64 base)
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 OUT_DIR="${OUT_DIR:-$ROOT_DIR/dist-images}"
@@ -44,8 +44,16 @@ rsync -aH \
   "$WORK_DIR/gcc-root/usr/" \
   "$WORK_DIR/delta-usr/"
 
+# Trim docs/man/info/locales from delta layer to save download & OPFS space
+rm -rf \
+  "$WORK_DIR/delta-usr/share/doc" \
+  "$WORK_DIR/delta-usr/share/man" \
+  "$WORK_DIR/delta-usr/share/info" \
+  "$WORK_DIR/delta-usr/share/locale" \
+  2>/dev/null || true
+
 # Remove empty directories that already exist identically in base
 find "$WORK_DIR/delta-usr" -type d -empty -delete || true
 
 mkdir -p "$OUT_DIR"
-bash "$ROOT_DIR/images/scripts/pack-ext4.sh" "$WORK_DIR/delta-usr" "$OUT_DIR/gcc.img" "kwmod_gcc" 24
+bash "$ROOT_DIR/images/scripts/pack-erofs.sh" "$WORK_DIR/delta-usr" "$OUT_DIR/gcc.img" "kwmod_gcc" 15

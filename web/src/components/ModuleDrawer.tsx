@@ -75,6 +75,10 @@ export const ModuleDrawer: React.FC<ModuleDrawerProps> = ({
 
         <div className="drawer-body">
           <div className="info-banner">
+            <strong>zstd-compressed EROFS images</strong> are cached directly in
+            OPFS and decompressed on-demand by the Linux kernel (zero extraction
+            overhead).
+            <br />
             <strong>Step 1:</strong> Load &amp; boot <code>base.img</code>{" "}
             (Debian 13 arm64 glibc base).
             <br />

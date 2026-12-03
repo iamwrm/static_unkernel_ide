@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Build base.img from images/base/Dockerfile (debian:13-slim arm64)
+# Build base.img (zstd-compressed EROFS) from images/base/Dockerfile (debian:13-slim arm64)
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "$SCRIPT_DIR/../.." && pwd)"
 OUT_DIR="${OUT_DIR:-$ROOT_DIR/dist-images}"
@@ -18,5 +18,13 @@ mkdir -p "$WORK_DIR/rootfs"
 echo "[base/build.sh] Exporting rootfs..."
 docker export "$CID" | tar -C "$WORK_DIR/rootfs" -xf -
 
+# Trim docs/man/locales to minimize image footprint
+rm -rf \
+  "$WORK_DIR/rootfs/usr/share/doc"/* \
+  "$WORK_DIR/rootfs/usr/share/man"/* \
+  "$WORK_DIR/rootfs/usr/share/info"/* \
+  "$WORK_DIR/rootfs/usr/share/locale"/* \
+  2>/dev/null || true
+
 mkdir -p "$OUT_DIR"
-bash "$ROOT_DIR/images/scripts/pack-ext4.sh" "$WORK_DIR/rootfs" "$OUT_DIR/base.img" "kwroot" 24
+bash "$ROOT_DIR/images/scripts/pack-erofs.sh" "$WORK_DIR/rootfs" "$OUT_DIR/base.img" "kwroot" 15

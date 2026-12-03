@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Build lean4.img (Standalone /opt/lean4 ext4 image from official Lean 4 linux_aarch64 release)
+# Build lean4.img (zstd-compressed EROFS standalone /opt/lean4 image from official Lean 4 linux_aarch64 release)
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 OUT_DIR="${OUT_DIR:-$ROOT_DIR/dist-images}"
@@ -26,4 +26,4 @@ if [ ! -x "$WORK_DIR/lean4-root/bin/lean" ]; then
 fi
 
 mkdir -p "$OUT_DIR"
-bash "$ROOT_DIR/images/scripts/pack-ext4.sh" "$WORK_DIR/lean4-root" "$OUT_DIR/lean4.img" "kwmod_lean4" 32
+bash "$ROOT_DIR/images/scripts/pack-erofs.sh" "$WORK_DIR/lean4-root" "$OUT_DIR/lean4.img" "kwmod_lean4" 15

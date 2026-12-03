@@ -32,21 +32,38 @@ jobs:
         with:
           platforms: arm64
 
-      - name: Install ext4 & archive tools
+      - name: Install EROFS (with zstd) & archive tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y e2fsprogs rsync zstd curl
+          sudo apt-get install -y erofs-utils e2fsprogs rsync zstd curl libzstd-dev autoconf automake libtool pkg-config uuid-dev liblz4-dev
 
-      - name: Build unified base.img
+          # Ensure mkfs.erofs supports zstd + --workers; if apt's version is too old, build erofs-utils 1.8.5
+          TMP_TEST="$(mktemp -d)"
+          echo ok > "$TMP_TEST/a"
+          if ! mkfs.erofs -zzstd,1 -C131072 --workers=2 "$TMP_TEST/test.img" "$TMP_TEST" >/dev/null 2>&1; then
+            echo "Building erofs-utils 1.8.5 with libzstd support..."
+            curl -fsSL https://github.com/erofs/erofs-utils/archive/refs/tags/v1.8.5.tar.gz | tar -xz -C "$TMP_TEST"
+            pushd "$TMP_TEST/erofs-utils-1.8.5"
+            ./autogen.sh
+            ./configure --enable-multithreading --with-libzstd --disable-fuse
+            make -j"$(nproc)"
+            sudo make install
+            popd
+            hash -r
+          fi
+          rm -rf "$TMP_TEST"
+          mkfs.erofs --version
+
+      - name: Build unified base.img (zstd EROFS)
         run: |
           chmod +x images/scripts/*.sh images/base/build.sh images/modules/*/build.sh
           OUT_DIR="$PWD/dist-images" bash images/base/build.sh
 
-      - name: Build gcc.img (OverlayFS delta)
+      - name: Build gcc.img (zstd EROFS OverlayFS delta)
         run: |
           OUT_DIR="$PWD/dist-images" bash images/modules/gcc/build.sh
 
-      - name: Build lean4.img (/opt/lean4 standalone)
+      - name: Build lean4.img (zstd EROFS /opt/lean4 standalone)
         env:
           LEAN_VERSION: ${{ inputs.lean_version || '4.16.0' }}
         run: |
@@ -59,6 +76,7 @@ jobs:
         run: |
           BASE_URL="https://github.com/${{ github.repository }}/releases/download/${TAG}"
           bash images/scripts/generate-manifest.sh "$PWD/dist-images" "$BASE_URL" "${TAG}" "${LEAN_VERSION}"
+          ls -lh dist-images/
           cat "$PWD/dist-images/manifest.json"
 
       - name: Publish to GitHub Release
@@ -80,5 +98,5 @@ jobs:
               dist-images/lean4.img \
               dist-images/manifest.json \
               --title "Toolchain Images (${TAG})" \
-              --notes "Automated build of unified Debian 13 (arm64) base.img, gcc.img, lean4.img, and manifest.json."
+              --notes "Automated build of zstd-compressed EROFS base.img, gcc.img, lean4.img, and manifest.json."
           fi
