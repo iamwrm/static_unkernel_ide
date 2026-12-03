@@ -48,11 +48,19 @@
         border: 1px solid #30363d;
         color: #8b949e;
         white-space: nowrap;
+        max-width: 280px;
+        overflow: hidden;
+        text-overflow: ellipsis;
       }
       .status-pill.ok {
         color: #3fb950;
         border-color: rgba(63, 185, 80, 0.35);
         background: rgba(63, 185, 80, 0.08);
+      }
+      .status-pill.info {
+        color: #58a6ff;
+        border-color: rgba(88, 166, 255, 0.35);
+        background: rgba(88, 166, 255, 0.08);
       }
       .status-pill.err {
         color: #f85149;
@@ -91,9 +99,16 @@
         <div class="toolbar-left">
           <span id="status" class="status-pill">Booting unkernel...</span>
           <span id="folder-pill" class="status-pill">/work: in-memory</span>
+          <span id="sync-pill" class="status-pill" style="display: none"></span>
         </div>
         <div class="toolbar-right">
-          <button id="btn-folder" class="btn" title="Mount a local folder (e.g. your vscode.dev workspace) at /work over 9p">
+          <button id="btn-repo" class="btn" title="Load a GitHub repo (owner/repo) into /work">
+            Load Repo
+          </button>
+          <button id="btn-pat" class="btn" title="Set optional GitHub PAT for private repos / higher API limits">
+            PAT
+          </button>
+          <button id="btn-folder" class="btn" title="Mount a local OS folder at /work over 9p">
             Link Local Folder
           </button>
           <input id="img-input" type="file" accept=".img" style="display: none" />

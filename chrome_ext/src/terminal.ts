@@ -13,6 +13,8 @@ import {
   type Pty,
 } from "unkernel";
 
+const PAT_STORAGE_KEY = "unkernel_ext_github_pat";
+
 /**
  * Read-only 9p filesystem for mounting local .img files into /mnt/images.
  */
@@ -57,7 +59,7 @@ class BlobImagesFs implements Fs {
 }
 
 /**
- * Real-time read/write 9p filesystem backed by a user-picked local folder
+ * Real-time read/write 9p filesystem backed by a user-picked local OS folder
  * (File System Access API), so the exact folder open in vscode.dev is live at /work!
  */
 class LocalDirectoryFs implements Fs {
@@ -226,6 +228,9 @@ class LocalDirectoryFs implements Fs {
 
 const statusEl = document.getElementById("status")!;
 const folderPillEl = document.getElementById("folder-pill")!;
+const syncPillEl = document.getElementById("sync-pill")!;
+const btnRepo = document.getElementById("btn-repo") as HTMLButtonElement;
+const btnPat = document.getElementById("btn-pat") as HTMLButtonElement;
 const btnFolder = document.getElementById("btn-folder") as HTMLButtonElement;
 const btnImg = document.getElementById("btn-img") as HTMLButtonElement;
 const imgInput = document.getElementById("img-input") as HTMLInputElement;
@@ -249,12 +254,141 @@ term.open(termContainer);
 fit.fit();
 
 const imagesFs = new BlobImagesFs();
-let workFs: Fs = new MemoryFs({
+const memWorkFs = new MemoryFs({
   "README.txt":
-    "Welcome to Unkernel Terminal for vscode.dev!\nClick 'Link Local Folder' to mount your local project folder at /work.\n",
+    "Welcome to Unkernel Terminal for vscode.dev!\nOpening a GitHub repo in vscode.dev loads it here automatically, or click 'Link Local Folder'.\n",
 });
+let activeWorkFs: Fs = memWorkFs;
+let usingLocalDir = false;
 let kernel: KernelHandle | null = null;
 let activePty: Pty | null = null;
+let loadedRepoKey = "";
+
+function getPat(): string {
+  return localStorage.getItem(PAT_STORAGE_KEY) || "";
+}
+
+function githubHeaders(): HeadersInit {
+  const h: Record<string, string> = {
+    Accept: "application/vnd.github+json",
+  };
+  const pat = getPat().trim();
+  if (pat) h.Authorization = `Bearer ${pat}`;
+  return h;
+}
+
+function flashSyncBadge(text: string): void {
+  syncPillEl.style.display = "inline-block";
+  syncPillEl.className = "status-pill info";
+  syncPillEl.textContent = text;
+}
+
+/**
+ * Fetch a GitHub repository's files into memWorkFs (/work) in parallel batches.
+ */
+async function loadGitHubRepoIntoWork(
+  owner: string,
+  repo: string,
+  branchHint?: string
+): Promise<void> {
+  if (usingLocalDir) return;
+  const key = `${owner}/${repo}@${branchHint || ""}`;
+  if (key === loadedRepoKey) return;
+  loadedRepoKey = key;
+
+  folderPillEl.className = "status-pill info";
+  folderPillEl.textContent = `Loading ${owner}/${repo}...`;
+
+  try {
+    let branch = branchHint;
+    if (!branch) {
+      const repoResp = await fetch(`https://api.github.com/repos/${owner}/${repo}`, {
+        headers: githubHeaders(),
+      });
+      if (!repoResp.ok) {
+        throw new Error(`GitHub API ${repoResp.status} (set PAT for private repos)`);
+      }
+      const repoJson = (await repoResp.json()) as { default_branch?: string };
+      branch = repoJson.default_branch || "main";
+    }
+
+    const treeResp = await fetch(
+      `https://api.github.com/repos/${owner}/${repo}/git/trees/${encodeURIComponent(branch)}?recursive=1`,
+      { headers: githubHeaders() }
+    );
+    if (!treeResp.ok) {
+      throw new Error(`Tree fetch failed (${treeResp.status})`);
+    }
+    const treeJson = (await treeResp.json()) as {
+      tree: Array<{ path: string; type: string; sha: string; size?: number }>;
+    };
+
+    const blobs = treeJson.tree.filter(
+      (item) =>
+        item.type === "blob" &&
+        (item.size ?? 0) <= 5 * 1024 * 1024 &&
+        !item.path.startsWith("node_modules/") &&
+        !item.path.includes("/node_modules/")
+    );
+
+    // Clear existing /work entries in memWorkFs
+    for (const entry of memWorkFs.readdir("/")) {
+      memWorkFs.rm(`/${entry.name}`, { recursive: true, force: true });
+    }
+
+    const pat = getPat().trim();
+    const CONCURRENCY = 8;
+    let doneCount = 0;
+
+    for (let i = 0; i < blobs.length; i += CONCURRENCY) {
+      const batch = blobs.slice(i, i + CONCURRENCY);
+      await Promise.all(
+        batch.map(async (item) => {
+          try {
+            let bytes: Uint8Array;
+            if (pat) {
+              const r = await fetch(
+                `https://api.github.com/repos/${owner}/${repo}/git/blobs/${item.sha}`,
+                { headers: githubHeaders() }
+              );
+              if (!r.ok) return;
+              const j = (await r.json()) as { content: string; encoding: string };
+              if (j.encoding === "base64") {
+                const bin = atob(j.content.replace(/\s+/g, ""));
+                bytes = new Uint8Array(bin.length);
+                for (let k = 0; k < bin.length; k++) bytes[k] = bin.charCodeAt(k);
+              } else {
+                bytes = new TextEncoder().encode(j.content);
+              }
+            } else {
+              const rawUrl = `https://raw.githubusercontent.com/${owner}/${repo}/${encodeURIComponent(branch!)}/${item.path}`;
+              const r = await fetch(rawUrl);
+              if (!r.ok) return;
+              bytes = new Uint8Array(await r.arrayBuffer());
+            }
+            memWorkFs.writeFile(`/${item.path}`, bytes);
+            doneCount++;
+          } catch {
+            // Skip individual failed file
+          }
+        })
+      );
+      folderPillEl.textContent = `${owner}/${repo} (${doneCount}/${blobs.length})`;
+    }
+
+    folderPillEl.className = "status-pill ok";
+    folderPillEl.textContent = `/work: ${owner}/${repo}@${branch} (${doneCount} files)`;
+    term.writeln(
+      `\r\n\x1b[32m[workspace] Loaded ${owner}/${repo}@${branch} (${doneCount} files) into /work\x1b[0m`
+    );
+  } catch (err) {
+    loadedRepoKey = "";
+    const msg = err instanceof Error ? err.message : String(err);
+    folderPillEl.className = "status-pill err";
+    folderPillEl.textContent = `Repo load failed`;
+    term.writeln(`\r\n\x1b[31m[workspace error] ${msg}\x1b[0m`);
+  }
+}
 
 term.onData((data) => {
   if (activePty) {
@@ -301,7 +435,7 @@ async function bootVm(): Promise<void> {
       memoryMiB: 512,
       vsock: true,
       mounts: {
-        "/work": workFs,
+        "/work": activeWorkFs,
         "/mnt/images": { fs: imagesFs, readOnly: true },
       },
     });
@@ -332,6 +466,11 @@ async function bootVm(): Promise<void> {
         if (value) term.write(decoder.decode(value, { stream: true }));
       }
     })();
+
+    // Notify parent content script on vscode.dev that terminal is ready for repo + live edits
+    if (window.parent && window.parent !== window) {
+      window.parent.postMessage({ type: "UNKERNEL_TERMINAL_READY" }, "*");
+    }
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     statusEl.className = "status-pill err";
@@ -339,6 +478,61 @@ async function bootVm(): Promise<void> {
     term.writeln(`\r\n\x1b[31m[unkernel error] ${msg}\x1b[0m`);
   }
 }
+
+// Receive repo context and live local edits from content.ts on vscode.dev
+window.addEventListener("message", (event) => {
+  const msg = event.data;
+  if (!msg || typeof msg !== "object") return;
+
+  if (msg.type === "UNKERNEL_REPO_CONTEXT" && msg.owner && msg.repo) {
+    void loadGitHubRepoIntoWork(msg.owner, msg.repo, msg.branch);
+  } else if (msg.type === "UNKERNEL_SYNC_FILES" && Array.isArray(msg.files)) {
+    if (usingLocalDir) return;
+    let count = 0;
+    for (const f of msg.files as Array<{ path: string; content: string }>) {
+      if (!f?.path || typeof f.content !== "string") continue;
+      const clean = f.path.replace(/^\/+/, "");
+      if (!clean) continue;
+      memWorkFs.writeFile(`/${clean}`, new TextEncoder().encode(f.content));
+      count++;
+    }
+    if (count > 0) {
+      const lastPath = (msg.files as Array<{ path: string }>)[count - 1]?.path;
+      flashSyncBadge(`Synced ${count === 1 ? lastPath : `${count} files`}`);
+    }
+  }
+});
+
+btnRepo.addEventListener("click", () => {
+  const input = window.prompt("Enter GitHub repository (owner/repo or owner/repo@branch):");
+  if (!input) return;
+  const [repoPart, branch] = input.trim().split("@");
+  const [owner, repo] = repoPart.split("/");
+  if (!owner || !repo) {
+    term.writeln("\r\n\x1b[33mFormat: owner/repo or owner/repo@branch\x1b[0m");
+    return;
+  }
+  usingLocalDir = false;
+  activeWorkFs = memWorkFs;
+  loadedRepoKey = "";
+  void loadGitHubRepoIntoWork(owner, repo, branch);
+});
+
+btnPat.addEventListener("click", () => {
+  const cur = getPat();
+  const next = window.prompt(
+    "GitHub PAT (optional, for private repos or higher rate limits; leave blank to clear):",
+    cur
+  );
+  if (next === null) return;
+  if (next.trim()) {
+    localStorage.setItem(PAT_STORAGE_KEY, next.trim());
+    term.writeln("\r\n\x1b[32m[auth] Saved GitHub PAT.\x1b[0m");
+  } else {
+    localStorage.removeItem(PAT_STORAGE_KEY);
+    term.writeln("\r\n\x1b[33m[auth] Cleared GitHub PAT.\x1b[0m");
+  }
+});
 
 btnFolder.addEventListener("click", async () => {
   try {
@@ -351,9 +545,11 @@ btnFolder.addEventListener("click", async () => {
       return;
     }
     const dirHandle = await picker();
-    workFs = new LocalDirectoryFs(dirHandle);
+    usingLocalDir = true;
+    activeWorkFs = new LocalDirectoryFs(dirHandle);
     folderPillEl.className = "status-pill ok";
-    folderPillEl.textContent = `/work: ${dirHandle.name}`;
+    folderPillEl.textContent = `/work: ${dirHandle.name} (local)`;
+    syncPillEl.style.display = "none";
     term.writeln(`\r\n\x1b[36m[9p] Linked local folder '${dirHandle.name}' -> /work. Rebooting...\x1b[0m`);
     await bootVm();
   } catch (err) {
